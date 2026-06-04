@@ -125,7 +125,29 @@ class ChecklistItem(Base):
 
 
 # ==============================
-# 4. 修订历史表
+# 4. 用户表
+# ==============================
+class User(Base):
+    """
+    用户表 - 存储登录账号和角色权限
+
+    字段说明：
+        username:      登录名（唯一）
+        password_hash: bcrypt 密码哈希（非明文）
+        role:          角色：admin（管理员）/ fae（FAE同事）/ customer（客户）
+        created_at:    创建时间
+    """
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    username = Column(String, unique=True, nullable=False)
+    password_hash = Column(String, nullable=False)
+    role = Column(String, default="customer")
+    created_at = Column(String)
+
+
+# ==============================
+# 5. 修订历史表（原编号 4）
 # ==============================
 class RevisionHistory(Base):
     """
@@ -136,6 +158,7 @@ class RevisionHistory(Base):
         version:  修订版本号
         rev_date: 修订日期
         changes:  修订内容描述
+        status:   状态：draft（草稿）或 published（已发布）
     """
     __tablename__ = "revision_history"
 
@@ -144,12 +167,13 @@ class RevisionHistory(Base):
     version = Column(String)
     rev_date = Column(String)
     changes = Column(Text)
+    status = Column(String, default="draft")
 
     chip = relationship("Chip", back_populates="revisions")
 
 
 # ==============================
-# 5. 评估记录表
+# 6. 评估记录表（原编号 5）
 # ==============================
 class Assessment(Base):
     """
@@ -182,7 +206,7 @@ class Assessment(Base):
 
 
 # ==============================
-# 6. 评估结果明细表
+# 7. 评估结果明细表（原编号 6）
 # ==============================
 class AssessmentResult(Base):
     """

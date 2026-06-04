@@ -16,6 +16,39 @@ from typing import Optional
 
 
 # ==============================
+# 认证相关 Schema
+# ==============================
+
+class LoginRequest(BaseModel):
+    """登录请求"""
+    username: str
+    password: str
+
+
+class TokenResponse(BaseModel):
+    """登录成功返回的令牌"""
+    access_token: str
+    token_type: str = "bearer"
+    username: str
+    role: str
+
+
+class UserCreate(BaseModel):
+    """创建用户（管理员专用）"""
+    username: str
+    password: str
+    role: str = "customer"
+
+
+class UserInfo(BaseModel):
+    """用户信息"""
+    id: int
+    username: str
+    role: str
+    created_at: str = ""
+
+
+# ==============================
 # 审查项相关 Schema
 # ==============================
 
@@ -120,3 +153,22 @@ class ChipUpdate(BaseModel):
     version: Optional[str] = None
     publish_date: Optional[str] = None
     declaration: Optional[str] = None
+
+
+# ==============================
+# 修订历史相关 Schema
+# ==============================
+
+class RevisionCreate(BaseModel):
+    """创建修订记录"""
+    chip_id: int
+    version: str = ""
+    rev_date: str = ""
+    changes: str = ""
+
+
+class RevisionUpdate(BaseModel):
+    """更新修订记录（所有字段可选）"""
+    version: Optional[str] = None
+    rev_date: Optional[str] = None
+    changes: Optional[str] = None

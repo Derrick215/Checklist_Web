@@ -13,7 +13,8 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from database import get_db
-from models import Chip
+from models import Chip, User
+from auth import require_login
 from services.assessment_service import (
     save_assessment as svc_save_assessment,
     get_assessment as svc_get_assessment,
@@ -24,9 +25,9 @@ router = APIRouter(prefix="/api/assessments", tags=["assessments"])
 
 
 @router.post("")
-def save_assessment(data: dict, db: Session = Depends(get_db)):
+def save_assessment(data: dict, db: Session = Depends(get_db), _user: User = Depends(require_login)):
     """
-    保存评估
+    保存评估（需登录）
 
     一次性保存评估头信息 + 所有评估结果明细。
 
@@ -42,7 +43,6 @@ def save_assessment(data: dict, db: Session = Depends(get_db)):
         ]
     }
     """
-    # 芯片存在性检查放在路由层（验证逻辑属于 HTTP 层的职责）
     chip = db.query(Chip).filter(Chip.id == data.get("chip_id")).first()
     if not chip:
         raise HTTPException(status_code=404, detail="Chip not found")
@@ -51,9 +51,9 @@ def save_assessment(data: dict, db: Session = Depends(get_db)):
 
 
 @router.get("/{assessment_id}")
-def get_assessment(assessment_id: int, db: Session = Depends(get_db)):
+def get_assessment(assessment_id: int, db: Session = Depends(get_db), _user: User = Depends(require_login)):
     """
-    获取单次评估的完整详情
+    获取单次评估的完整详情（需登录）
 
     返回评估头信息 + 所有评估结果明细。
     """
@@ -64,9 +64,9 @@ def get_assessment(assessment_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/by-chip/{chip_id}")
-def list_assessments(chip_id: int, db: Session = Depends(get_db)):
+def list_assessments(chip_id: int, db: Session = Depends(get_db), _user: User = Depends(require_login)):
     """
-    获取某芯片的所有评估记录（不含结果明细）
+    获取某芯片的所有评估记录（需登录，不含结果明细）
 
     只返回摘要信息（客户、项目、评估人、状态），
     不含每条审查项的评估结果。

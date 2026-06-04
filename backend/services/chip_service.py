@@ -12,9 +12,10 @@
     publish_chip()        — 发布芯片（draft→published）
 """
 
+from datetime import datetime
 from sqlalchemy.orm import Session
-from models import Chip, ChecklistCategory, ChecklistItem
-from schemas import ChipCreate, ChipUpdate
+from models import Chip, ChecklistCategory, ChecklistItem, RevisionHistory
+from schemas import ChipCreate, ChipUpdate, RevisionCreate, RevisionUpdate
 
 
 def list_chips(db: Session) -> list[dict]:
@@ -23,7 +24,8 @@ def list_chips(db: Session) -> list[dict]:
 
     遍历所有芯片，为每个芯片统计：
     - category_count: 该芯片下有多少个分类
-    - item_count: 该芯片下有多少条审查项
+    - item_count: 该芯片下审查项总数
+    - categories: 每个分类的名称和审查项数量
 
     返回结构：
     [
@@ -33,8 +35,12 @@ def list_chips(db: Session) -> list[dict]:
             "full_name": "...",            # 芯片全称
             "version": "1.0",              # 版本号
             "publish_date": "2026-05-19",  # 发布日期
-            "category_count": 5,           # 分类数量
-            "item_count": 120,             # 审查项总数
+            "category_count": 2,           # 分类数量
+            "item_count": 156,             # 审查项总数
+            "categories": [
+                {"name": "硬件设计审查清单", "count": 72},
+                {"name": "应用审查清单", "count": 84},
+            ],
         },
         ...
     ]
@@ -42,16 +48,20 @@ def list_chips(db: Session) -> list[dict]:
     chips = db.query(Chip).all()
     result = []
     for c in chips:
-        # 统计该芯片下的分类数量
-        cat_count = db.query(ChecklistCategory).filter(
+        # 查该芯片下所有分类
+        categories = db.query(ChecklistCategory).filter(
             ChecklistCategory.chip_id == c.id
-        ).count()
+        ).order_by(ChecklistCategory.sort_order).all()
 
-        # 统计该芯片下的审查项总数
-        # JOIN checklist_categories 是因为 items 直接属于 category，不直接属于 chip
-        item_count = db.query(ChecklistItem).join(ChecklistCategory).filter(
-            ChecklistCategory.chip_id == c.id
-        ).count()
+        # 统计每个分类下的审查项数量
+        cat_list = []
+        total_items = 0
+        for cat in categories:
+            item_count = db.query(ChecklistItem).filter(
+                ChecklistItem.category_id == cat.id
+            ).count()
+            cat_list.append({"name": cat.name, "count": item_count})
+            total_items += item_count
 
         result.append({
             "id": c.id,
@@ -59,8 +69,9 @@ def list_chips(db: Session) -> list[dict]:
             "full_name": c.full_name,
             "version": c.version,
             "publish_date": c.publish_date,
-            "category_count": cat_count,
-            "item_count": item_count,
+            "category_count": len(categories),
+            "item_count": total_items,
+            "categories": cat_list,
         })
     return result
 
@@ -195,13 +206,19 @@ def get_chip_checklist(
             } for item in items],
         })
 
-    # 第五步：加载修订历史
-    result["revisions"] = [{
-        "id": r.id,
-        "version": r.version,
-        "rev_date": r.rev_date,
-        "changes": r.changes,
-    } for r in chip.revisions]
+    # 第五步：加载修订历史（非预览模式只显示已发布，与审查项保持一致）
+    revisions_data = []
+    for r in chip.revisions:
+        if not preview and r.status not in ("published", None):
+            continue
+        revisions_data.append({
+            "id": r.id,
+            "version": r.version,
+            "rev_date": r.rev_date,
+            "changes": r.changes,
+            "status": r.status or "published",
+        })
+    result["revisions"] = revisions_data
 
     return result
 
@@ -255,24 +272,93 @@ def update_chip(db: Session, chip_id: int, data: ChipUpdate) -> Chip | None:
 
 def publish_chip(db: Session, chip_id: int) -> int:
     """
-    发布芯片：将该芯片下所有草稿项改为已发布
+    发布芯片：将该芯片下所有草稿项和草稿修订记录改为已发布，并更新芯片发布日期
 
     工作流程：
-    1. 查出该芯片下所有 status='draft' 的审查项
+    1. 查出该芯片下所有 status='draft' 的审查项和修订记录
     2. 逐一改为 'published'
-    3. 提交
+    3. 更新芯片的 publish_date 为今天
+    4. 提交
 
-    返回：被发布的审查项数量
+    返回：被发布的总数量（审查项 + 修订记录）
     """
-    # JOIN checklist_categories 是为了通过 chip_id 筛选
-    # 因为 ChecklistItem 只直接关联 category_id，不直接关联 chip_id
+    # 草稿审查项
     items = db.query(ChecklistItem).join(ChecklistCategory).filter(
         ChecklistCategory.chip_id == chip_id,
         ChecklistItem.status == "draft",
     ).all()
 
-    count = len(items)
+    # 草稿修订记录
+    draft_revs = db.query(RevisionHistory).filter(
+        RevisionHistory.chip_id == chip_id,
+        RevisionHistory.status == "draft",
+    ).all()
+
     for item in items:
         item.status = "published"
+    for rev in draft_revs:
+        rev.status = "published"
+
+    # 更新芯片发布日期
+    chip = db.query(Chip).filter(Chip.id == chip_id).first()
+    if chip:
+        chip.publish_date = datetime.now().strftime("%Y.%m.%d")
+
     db.commit()
-    return count
+    return len(items) + len(draft_revs)
+
+
+# ==============================
+# 修订历史 CRUD
+# ==============================
+
+def create_revision(db: Session, data: RevisionCreate) -> RevisionHistory:
+    """新增修订记录"""
+    rev = RevisionHistory(
+        chip_id=data.chip_id,
+        version=data.version,
+        rev_date=data.rev_date,
+        changes=data.changes,
+    )
+    db.add(rev)
+    db.commit()
+    db.refresh(rev)
+    return rev
+
+
+def update_revision(db: Session, revision_id: int, data: RevisionUpdate) -> RevisionHistory | None:
+    """更新修订记录（更新后状态变为 draft，需重新发布）"""
+    rev = db.query(RevisionHistory).filter(RevisionHistory.id == revision_id).first()
+    if not rev:
+        return None
+    fields = data.model_dump(exclude_unset=True)
+    for name, value in fields.items():
+        setattr(rev, name, value)
+    rev.status = "draft"  # 修改后需重新发布
+    db.commit()
+    return rev
+
+
+def delete_revision(db: Session, revision_id: int) -> bool:
+    """删除修订记录"""
+    rev = db.query(RevisionHistory).filter(RevisionHistory.id == revision_id).first()
+    if not rev:
+        return False
+    db.delete(rev)
+    db.commit()
+    return True
+
+
+def list_revisions(db: Session, chip_id: int) -> list[dict]:
+    """获取芯片的修订历史列表（管理后台用，返回全部含草稿）"""
+    revs = db.query(RevisionHistory).filter(
+        RevisionHistory.chip_id == chip_id
+    ).order_by(RevisionHistory.id.desc()).all()
+    return [{
+        "id": r.id,
+        "chip_id": r.chip_id,
+        "version": r.version,
+        "rev_date": r.rev_date,
+        "changes": r.changes,
+        "status": r.status or "draft",
+    } for r in revs]

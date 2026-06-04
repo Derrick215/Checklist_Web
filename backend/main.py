@@ -20,6 +20,7 @@ FastAPI 应用入口
 """
 
 import os
+from datetime import datetime
 from fastapi import FastAPI, UploadFile, File
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -31,6 +32,7 @@ from routes.chips import router as chips_router
 from routes.items import router as items_router
 from routes.import_ import router as import_router
 from routes.assessments import router as assessments_router
+from routes.auth import router as auth_router
 
 
 # ========== 启动初始化：自动建表 ==========
@@ -38,15 +40,43 @@ from routes.assessments import router as assessments_router
 Base.metadata.create_all(bind=engine)
 
 # ========== 启动初始化：数据库迁移 ==========
-# 增量式添加字段：如果某个字段在老数据库中不存在，自动添加
 with engine.connect() as conn:
     inspector = inspect(engine)
+
+    # ---- checklist_items: 兼容旧数据库，添加 status 字段 ----
     if "checklist_items" in inspector.get_table_names():
         cols = [c["name"] for c in inspector.get_columns("checklist_items")]
-        # 兼容旧数据库：status 字段是后来加的，老表可能没有
         if "status" not in cols:
             conn.execute(text("ALTER TABLE checklist_items ADD COLUMN status VARCHAR DEFAULT 'published'"))
             conn.commit()
+
+    # ---- revision_history: 兼容旧数据库，添加 status 字段 ----
+    if "revision_history" in inspector.get_table_names():
+        cols = [c["name"] for c in inspector.get_columns("revision_history")]
+        if "status" not in cols:
+            conn.execute(text("ALTER TABLE revision_history ADD COLUMN status VARCHAR DEFAULT 'published'"))
+            # 将已有的 NULL 状态更新为 published
+            conn.execute(text("UPDATE revision_history SET status = 'published' WHERE status IS NULL"))
+            conn.commit()
+
+# ========== 启动初始化：默认管理员账户 ==========
+from sqlalchemy.orm import Session as DbSession
+db_session = DbSession(bind=engine)
+try:
+    from models import User
+    if not db_session.query(User).filter(User.username == "admin").first():
+        from auth import hash_password
+        admin_user = User(
+            username="admin",
+            password_hash=hash_password("admin123"),
+            role="admin",
+            created_at=datetime.now().strftime("%Y.%m.%d %H:%M"),
+        )
+        db_session.add(admin_user)
+        db_session.commit()
+        print("[OK] Created default admin: admin / admin123")
+finally:
+    db_session.close()
 
 # ========== 启动初始化：创建便利视图 ==========
 # v_checklist_items 视图把 items + categories + chips 三表 JOIN，
@@ -102,6 +132,7 @@ app.add_middleware(
 
 # ========== 注册路由 ==========
 # 把 4 个路由模块挂载到 app 上
+app.include_router(auth_router)           # /api/auth/*
 app.include_router(chips_router)          # /api/chips/*
 app.include_router(items_router)          # /api/items/*
 app.include_router(import_router)         # /api/import/*

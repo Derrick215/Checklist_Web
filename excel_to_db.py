@@ -138,8 +138,8 @@ def get_image_positions(fpath):
 
 
 def extract_images(fpath, chip_name, year_month):
-    """从 xlsx 中提取所有图片到 images/{chip}/{year-month}/"""
-    dest_dir = os.path.join(IMAGES_ROOT, chip_name, year_month)
+    """从 xlsx 中提取所有图片到 images/{chip}/（扁平存储）"""
+    dest_dir = os.path.join(IMAGES_ROOT, chip_name)
     os.makedirs(dest_dir, exist_ok=True)
 
     extracted = []
@@ -298,9 +298,9 @@ def import_all():
                 reference_doc = str(ws.cell(row, 9).value or '').strip() if item_type_label == '硬件' else str(ws.cell(row, 8).value or '').strip()
                 item_date = str(ws.cell(row, 10).value or '').strip() if item_type_label == '硬件' else str(ws.cell(row, 9).value or '').strip()
 
-                # 获取该行图片，带年/月前缀
+                # 获取该行图片（扁平存储，只存文件名）
                 row_imgs = img_map.get(row, [])
-                images_str = ','.join([f"{ym}/{img}" for _, img in sorted(row_imgs)])
+                images_str = ','.join([img for _, img in sorted(row_imgs)])
 
                 item = ChecklistItem(
                     category_id=category.id,
@@ -348,7 +348,7 @@ def import_all():
                     item_date = str(ws.cell(row, 9).value or '').strip()
 
                     row_imgs = img_map.get(row, [])
-                    images_str = ','.join([f"{ym}/{img}" for _, img in sorted(row_imgs)])
+                    images_str = ','.join([img for _, img in sorted(row_imgs)])
 
                     item = ChecklistItem(
                         category_id=category.id,

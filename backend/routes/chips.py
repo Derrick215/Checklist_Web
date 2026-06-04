@@ -15,20 +15,26 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from database import get_db
-from schemas import ChipCreate, ChipUpdate
+from models import User
+from schemas import ChipCreate, ChipUpdate, RevisionCreate, RevisionUpdate
+from auth import require_login, require_role
 from services.chip_service import (
-    list_chips as svc_list_chips,                # 别名加 svc_ 前缀，区分路由层
+    list_chips as svc_list_chips,
     get_chip_checklist as svc_get_chip_checklist,
     create_chip as svc_create_chip,
     update_chip as svc_update_chip,
     publish_chip as svc_publish_chip,
+    create_revision as svc_create_revision,
+    update_revision as svc_update_revision,
+    delete_revision as svc_delete_revision,
+    list_revisions as svc_list_revisions,
 )
 
 router = APIRouter(prefix="/api/chips", tags=["chips"])
 
 
 @router.get("")
-def list_chips(db: Session = Depends(get_db)):
+def list_chips(db: Session = Depends(get_db), _user: User = Depends(require_login)):
     """
     获取所有芯片列表（含分类数和审查项数统计）
 
@@ -45,10 +51,11 @@ def list_chips(db: Session = Depends(get_db)):
 @router.get("/{chip_id}/checklist")
 def get_chip_checklist(
     chip_id: int,
-    preview: bool = False,      # 是否预览模式（true=显示草稿，false=只显示已发布）
-    search: str = "",           # 搜索关键词（模糊匹配编码/名称/模块/描述）
-    priority: str = "",         # 按优先级筛选（high/medium/low）
+    preview: bool = False,
+    search: str = "",
+    priority: str = "",
     db: Session = Depends(get_db),
+    _user: User = Depends(require_login),
 ):
     """
     获取芯片的完整审查清单
@@ -74,7 +81,7 @@ def get_chip_checklist(
 
 
 @router.post("")
-def create_chip(data: ChipCreate, db: Session = Depends(get_db)):
+def create_chip(data: ChipCreate, db: Session = Depends(get_db), _user: User = Depends(require_role("admin", "fae"))):
     """
     创建新芯片
 
@@ -86,7 +93,7 @@ def create_chip(data: ChipCreate, db: Session = Depends(get_db)):
 
 
 @router.put("/{chip_id}")
-def update_chip(chip_id: int, data: ChipUpdate, db: Session = Depends(get_db)):
+def update_chip(chip_id: int, data: ChipUpdate, db: Session = Depends(get_db), _user: User = Depends(require_role("admin", "fae"))):
     """
     更新芯片信息
 
@@ -99,12 +106,49 @@ def update_chip(chip_id: int, data: ChipUpdate, db: Session = Depends(get_db)):
 
 
 @router.post("/{chip_id}/publish")
-def publish_chip(chip_id: int, db: Session = Depends(get_db)):
+def publish_chip(chip_id: int, db: Session = Depends(get_db), _user: User = Depends(require_role("admin", "fae"))):
     """
     发布芯片
 
-    将该芯片下所有状态为 "draft"（草稿）的审查项改为 "published"（已发布）。
+    将该芯片下所有状态为 "draft"（草稿）的审查项改为 "published"（已发布），
+    并同步更新芯片的发布日期为当天。
     返回发布的数量。
     """
     count = svc_publish_chip(db, chip_id)
     return {"ok": True, "published_count": count}
+
+
+# ==============================
+# 修订历史 API
+# ==============================
+
+@router.get("/{chip_id}/revisions")
+def list_revisions(chip_id: int, db: Session = Depends(get_db), _user: User = Depends(require_login)):
+    """获取芯片的修订历史列表（需登录）"""
+    return svc_list_revisions(db, chip_id)
+
+
+@router.post("/{chip_id}/revisions")
+def create_revision(chip_id: int, data: RevisionCreate, db: Session = Depends(get_db), _user: User = Depends(require_role("admin", "fae"))):
+    """新增修订记录"""
+    data.chip_id = chip_id
+    rev = svc_create_revision(db, data)
+    return {"id": rev.id}
+
+
+@router.put("/revisions/{revision_id}")
+def update_revision(revision_id: int, data: RevisionUpdate, db: Session = Depends(get_db), _user: User = Depends(require_role("admin", "fae"))):
+    """更新修订记录"""
+    rev = svc_update_revision(db, revision_id, data)
+    if not rev:
+        raise HTTPException(status_code=404, detail="Revision not found")
+    return {"id": rev.id}
+
+
+@router.delete("/revisions/{revision_id}")
+def delete_revision(revision_id: int, db: Session = Depends(get_db), _user: User = Depends(require_role("admin", "fae"))):
+    """删除修订记录"""
+    ok = svc_delete_revision(db, revision_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Revision not found")
+    return {"ok": True}

@@ -1,0 +1,1 @@
+import t from"./purify.es-V6uLfjnH.js";function s(i){return t.sanitize(i,{ALLOWED_TAGS:["img","br","b","i","strong","em","p","div","span"],ALLOWED_ATTR:["src","style","alt","width","height","max-width"]})}export{s};
