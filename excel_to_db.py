@@ -197,9 +197,17 @@ def import_all():
     from models import Chip, ChecklistCategory, ChecklistItem, RevisionHistory
 
     # ---------- 清空旧数据 ----------
-    print("清空旧数据库...")
-    Base.metadata.drop_all(engine)
-    Base.metadata.create_all(engine)
+    # 只清空芯片相关数据，不动 users 表（避免 admin 被删导致无法登录）
+    print("清空旧芯片数据...")
+    Base.metadata.create_all(engine)  # 确保表存在（幂等，不影响已有数据）
+
+    db_temp = SessionLocal()
+    db_temp.query(RevisionHistory).delete()
+    db_temp.query(ChecklistItem).delete()
+    db_temp.query(ChecklistCategory).delete()
+    db_temp.query(Chip).delete()
+    db_temp.commit()
+    db_temp.close()
 
     db = SessionLocal()
 
