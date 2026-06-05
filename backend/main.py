@@ -14,18 +14,33 @@ FastAPI 应用入口
 1. 创建 FastAPI 应用实例
 2. 启动时自动创建表 + 视图 + 迁移
 3. 配置 CORS 跨域中间件
-4. 注册路由（chips / items / assessments / import）
+4. 注册路由（chips / items / assessments / import / auth）
 5. 挂载静态文件服务（图片 / 字体）
 6. 提供图片上传接口和健康检查接口
 """
 
 import os
-from datetime import datetime
-from fastapi import FastAPI, UploadFile, File
+import logging
+import secrets
+from datetime import datetime, timezone
+
+from fastapi import FastAPI, UploadFile, File, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text, inspect
+from dotenv import load_dotenv
+
+# 在一切之前加载 .env 文件
+load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"))
+
+# ========== 日志配置 ==========
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+logger = logging.getLogger("checklist")
 
 from database import engine, Base
 from routes.chips import router as chips_router
@@ -59,6 +74,28 @@ with engine.connect() as conn:
             conn.execute(text("UPDATE revision_history SET status = 'published' WHERE status IS NULL"))
             conn.commit()
 
+    # ---- 为已有表创建索引（兼容旧数据库） ----
+    _indexes = [
+        ("idx_category_chip", "checklist_categories", "chip_id"),
+        ("idx_item_category", "checklist_items", "category_id"),
+        ("idx_revision_chip", "revision_history", "chip_id"),
+        ("idx_assessment_chip", "assessments", "chip_id"),
+        ("idx_result_assessment", "assessment_results", "assessment_id"),
+        ("idx_result_item", "assessment_results", "item_id"),
+    ]
+    existing_indexes = set()
+    for table_name in inspector.get_table_names():
+        for idx in inspector.get_indexes(table_name):
+            existing_indexes.add(idx["name"])
+    for idx_name, table, column in _indexes:
+        if idx_name not in existing_indexes and table in inspector.get_table_names():
+            try:
+                conn.execute(text(f"CREATE INDEX IF NOT EXISTS {idx_name} ON {table} ({column})"))
+                conn.commit()
+                logger.info("Created index: %s on %s(%s)", idx_name, table, column)
+            except Exception as exc:
+                logger.warning("Failed to create index %s: %s", idx_name, exc)
+
 # ========== 启动初始化：默认管理员账户 ==========
 from sqlalchemy.orm import Session as DbSession
 db_session = DbSession(bind=engine)
@@ -66,15 +103,22 @@ try:
     from models import User
     if not db_session.query(User).filter(User.username == "admin").first():
         from auth import hash_password
+        admin_pw = os.getenv("ADMIN_DEFAULT_PASSWORD", "")
+        if not admin_pw:
+            admin_pw = secrets.token_hex(8)
+            logger.warning("ADMIN_DEFAULT_PASSWORD 未设置，生成随机密码: %s", admin_pw)
         admin_user = User(
             username="admin",
-            password_hash=hash_password("admin123"),
+            password_hash=hash_password(admin_pw),
             role="admin",
-            created_at=datetime.now().strftime("%Y.%m.%d %H:%M"),
+            created_at=datetime.now(timezone.utc).strftime("%Y.%m.%d %H:%M"),
         )
         db_session.add(admin_user)
         db_session.commit()
-        print("[OK] Created default admin: admin / admin123")
+        if os.getenv("ADMIN_DEFAULT_PASSWORD"):
+            logger.info("默认管理员已创建: admin")
+        else:
+            logger.info("默认管理员已创建: admin / %s  ← 请记录此密码！", admin_pw)
 finally:
     db_session.close()
 
@@ -118,16 +162,38 @@ with engine.connect() as conn:
 # ========== 创建 FastAPI 应用 ==========
 app = FastAPI(title="Checklist API")
 
+# ========== 全局异常处理 ==========
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    """捕获所有未处理的异常，返回统一格式的错误响应，避免泄露内部细节"""
+    logger.exception("Unhandled exception on %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "服务器内部错误，请稍后重试"},
+    )
+
+# ========== 登录限流 ==========
+# 每 IP 每分钟最多 10 次登录尝试
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.util import get_remote_address
+from slowapi.errors import RateLimitExceeded
+
+limiter = Limiter(key_func=get_remote_address)
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
 # ========== CORS 跨域配置 ==========
-# 允许前端（localhost:5173）跨域访问后端（localhost:8000）
-# 开发环境用 allow_origins=["*"] 允许所有来源
-# 生产环境应改为具体的域名列表
+# 通过环境变量 CORS_ORIGINS 配置，逗号分隔
+# 开发环境默认: http://localhost:5199,http://localhost:5173
+_cors_origins = os.getenv("CORS_ORIGINS", "http://localhost:5199,http://localhost:5173")
+ALLOWED_ORIGINS = [o.strip() for o in _cors_origins.split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],          # 允许所有域名访问
-    allow_credentials=True,       # 允许携带 Cookie
-    allow_methods=["*"],          # 允许所有 HTTP 方法（GET/POST/PUT/DELETE...）
-    allow_headers=["*"],          # 允许所有请求头
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 # ========== 注册路由 ==========
@@ -154,6 +220,10 @@ app.mount("/api/fonts", StaticFiles(directory=fonts_dir), name="fonts")
 
 
 # ========== 图片上传接口 ==========
+ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+MAX_UPLOAD_SIZE = 10 * 1024 * 1024  # 10 MB
+
+
 @app.post("/api/upload-image/{chip_name}")
 async def upload_image(chip_name: str, file: UploadFile = File(...)):
     """
@@ -164,16 +234,45 @@ async def upload_image(chip_name: str, file: UploadFile = File(...)):
 
     返回:     {"filename": "xxx.png", "url": "/api/images/YTM32B1HA01/xxx.png"}
     """
+    import re
+
+    # --- 校验文件名 ---
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="文件名为空")
+
+    # 防止路径穿越：只保留文件名部分
+    safe_name = os.path.basename(file.filename)
+
+    # 校验扩展名
+    _, ext = os.path.splitext(safe_name)
+    if ext.lower() not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的文件类型: {ext}，仅允许: {', '.join(ALLOWED_EXTENSIONS)}",
+        )
+
+    # 校验芯片名（只允许字母数字和下划线）
+    if not re.match(r'^[A-Za-z0-9_\-]+$', chip_name):
+        raise HTTPException(status_code=400, detail="无效的芯片名")
+
+    # --- 校验文件大小 ---
+    content = await file.read()
+    if len(content) > MAX_UPLOAD_SIZE:
+        raise HTTPException(status_code=400, detail=f"文件过大，最大允许 {MAX_UPLOAD_SIZE // 1024 // 1024}MB")
+
+    # --- 保存文件 ---
     chip_dir = os.path.join(images_dir, chip_name)
     os.makedirs(chip_dir, exist_ok=True)
 
-    file_path = os.path.join(chip_dir, file.filename)
+    file_path = os.path.join(chip_dir, safe_name)
     with open(file_path, "wb") as f:
-        f.write(await file.read())
+        f.write(content)
+
+    logger.info("Image uploaded: %s/%s (%d bytes)", chip_name, safe_name, len(content))
 
     return JSONResponse({
-        "filename": file.filename,
-        "url": f"/api/images/{chip_name}/{file.filename}",
+        "filename": safe_name,
+        "url": f"/api/images/{chip_name}/{safe_name}",
     })
 
 

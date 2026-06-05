@@ -70,7 +70,11 @@ export async function updateRevision(id: number, data: Partial<Omit<Revision, 'i
 }
 
 export async function deleteRevision(id: number): Promise<void> {
-  await fetch(`/api/chips/revisions/${id}`, { method: "DELETE" });
+  const res = await fetch(`/api/chips/revisions/${id}`, {
+    method: "DELETE",
+    headers: { 'Authorization': `Bearer ${getToken()}` },
+  });
+  if (!res.ok) throw new Error(`删除失败 (${res.status})`);
 }
 
 export interface ChipChecklist {
@@ -100,6 +104,12 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
   }
   const res = await fetch(url, { ...options, headers });
   if (!res.ok) {
+    // 401 未授权 → 清除 token 并跳转登录页
+    if (res.status === 401) {
+      localStorage.removeItem('checklist_token')
+      window.location.href = '/login'
+      throw new Error('登录已过期，请重新登录')
+    }
     const body = await res.json().catch(() => ({}));
     throw new Error((body as Record<string, unknown>).detail as string || `HTTP ${res.status}`);
   }
@@ -134,15 +144,20 @@ export async function updateItem(id: number, data: Record<string, unknown>) {
 }
 
 export async function deleteItem(id: number) {
-  await fetch(`/api/items/${id}`, { method: "DELETE" });
+  const res = await fetch(`/api/items/${id}`, {
+    method: "DELETE",
+    headers: { 'Authorization': `Bearer ${getToken()}` },
+  });
+  if (!res.ok) throw new Error(`删除失败 (${res.status})`);
 }
 
 export async function batchSort(items: { id: number; sort_order: number }[]) {
-  await fetch(`/api/items/batch-sort`, {
+  const res = await fetch(`/api/items/batch-sort`, {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", 'Authorization': `Bearer ${getToken()}` },
     body: JSON.stringify({ items }),
   });
+  if (!res.ok) throw new Error(`排序失败 (${res.status})`);
 }
 
 export async function createChip(data: Record<string, unknown>) {
@@ -276,8 +291,15 @@ export async function listUsers(): Promise<UserInfo[]> {
 }
 
 export async function deleteUserApi(id: number): Promise<void> {
-  await fetch(`/api/auth/users/${id}`, {
+  const res = await fetch(`/api/auth/users/${id}`, {
     method: 'DELETE',
     headers: { 'Authorization': `Bearer ${getToken()}` },
   });
+  if (!res.ok) {
+    if (res.status === 401) {
+      localStorage.removeItem('checklist_token')
+      window.location.href = '/login'
+    }
+    throw new Error(`删除用户失败 (${res.status})`);
+  }
 }

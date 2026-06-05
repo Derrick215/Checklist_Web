@@ -14,6 +14,7 @@
 
 from datetime import datetime
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 from models import Chip, ChecklistCategory, ChecklistItem, RevisionHistory
 from schemas import ChipCreate, ChipUpdate, RevisionCreate, RevisionUpdate
 
@@ -22,21 +23,18 @@ def list_chips(db: Session) -> list[dict]:
     """
     获取所有芯片列表（含统计）
 
-    遍历所有芯片，为每个芯片统计：
-    - category_count: 该芯片下有多少个分类
-    - item_count: 该芯片下审查项总数
-    - categories: 每个分类的名称和审查项数量
+    使用 JOIN + GROUP BY 一次性查询，避免 N+1 问题。
 
     返回结构：
     [
         {
             "id": 1,
-            "name": "YTM32B1HA01",         # 芯片短名（显示用）
-            "full_name": "...",            # 芯片全称
-            "version": "1.0",              # 版本号
-            "publish_date": "2026-05-19",  # 发布日期
-            "category_count": 2,           # 分类数量
-            "item_count": 156,             # 审查项总数
+            "name": "YTM32B1HA01",
+            "full_name": "...",
+            "version": "1.0",
+            "publish_date": "2026-05-19",
+            "category_count": 2,
+            "item_count": 156,
             "categories": [
                 {"name": "硬件设计审查清单", "count": 72},
                 {"name": "应用审查清单", "count": 84},
@@ -46,32 +44,39 @@ def list_chips(db: Session) -> list[dict]:
     ]
     """
     chips = db.query(Chip).all()
+
+    # 一次性查询所有芯片的分类统计：chip_id → [{name, count}, ...]
+    cat_stats = (
+        db.query(
+            ChecklistCategory.chip_id,
+            ChecklistCategory.name,
+            func.count(ChecklistItem.id).label("item_count"),
+        )
+        .outerjoin(ChecklistItem, ChecklistItem.category_id == ChecklistCategory.id)
+        .group_by(ChecklistCategory.chip_id, ChecklistCategory.id, ChecklistCategory.name)
+        .order_by(ChecklistCategory.sort_order)
+        .all()
+    )
+
+    # 按 chip_id 分组
+    chip_cats: dict[int, list[dict]] = {}
+    chip_totals: dict[int, int] = {}
+    for chip_id, name, count in cat_stats:
+        chip_cats.setdefault(chip_id, []).append({"name": name, "count": count})
+        chip_totals[chip_id] = chip_totals.get(chip_id, 0) + count
+
     result = []
     for c in chips:
-        # 查该芯片下所有分类
-        categories = db.query(ChecklistCategory).filter(
-            ChecklistCategory.chip_id == c.id
-        ).order_by(ChecklistCategory.sort_order).all()
-
-        # 统计每个分类下的审查项数量
-        cat_list = []
-        total_items = 0
-        for cat in categories:
-            item_count = db.query(ChecklistItem).filter(
-                ChecklistItem.category_id == cat.id
-            ).count()
-            cat_list.append({"name": cat.name, "count": item_count})
-            total_items += item_count
-
+        cats = chip_cats.get(c.id, [])
         result.append({
             "id": c.id,
             "name": c.name,
             "full_name": c.full_name,
             "version": c.version,
             "publish_date": c.publish_date,
-            "category_count": len(categories),
-            "item_count": total_items,
-            "categories": cat_list,
+            "category_count": len(cats),
+            "item_count": chip_totals.get(c.id, 0),
+            "categories": cats,
         })
     return result
 

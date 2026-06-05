@@ -9,7 +9,7 @@
 数据层级：芯片 → 分类 → 审查项（三层树形结构）
 """
 
-from sqlalchemy import Column, Integer, String, Text, ForeignKey
+from sqlalchemy import Column, Integer, String, Text, ForeignKey, Index
 from sqlalchemy.orm import relationship
 from database import Base
 
@@ -60,6 +60,7 @@ class ChecklistCategory(Base):
         custom_columns:自定义列配置（JSON 字符串）
     """
     __tablename__ = "checklist_categories"
+    __table_args__ = (Index("idx_category_chip", "chip_id"),)
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     chip_id = Column(Integer, ForeignKey("chips.id"), nullable=False)  # 外键关联到芯片
@@ -102,6 +103,7 @@ class ChecklistItem(Base):
         status:        状态：draft（草稿）或 published（已发布）
     """
     __tablename__ = "checklist_items"
+    __table_args__ = (Index("idx_item_category", "category_id"),)
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     category_id = Column(Integer, ForeignKey("checklist_categories.id"), nullable=False)  # 外键 → 分类
@@ -161,6 +163,7 @@ class RevisionHistory(Base):
         status:   状态：draft（草稿）或 published（已发布）
     """
     __tablename__ = "revision_history"
+    __table_args__ = (Index("idx_revision_chip", "chip_id"),)
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     chip_id = Column(Integer, ForeignKey("chips.id"), nullable=False)
@@ -189,6 +192,7 @@ class Assessment(Base):
         status:        状态（draft / done）
     """
     __tablename__ = "assessments"
+    __table_args__ = (Index("idx_assessment_chip", "chip_id"),)
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     chip_id = Column(Integer, ForeignKey("chips.id"), nullable=False)
@@ -219,6 +223,10 @@ class AssessmentResult(Base):
         notes:         备注
     """
     __tablename__ = "assessment_results"
+    __table_args__ = (
+        Index("idx_result_assessment", "assessment_id"),
+        Index("idx_result_item", "item_id"),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     assessment_id = Column(Integer, ForeignKey("assessments.id"), nullable=False)

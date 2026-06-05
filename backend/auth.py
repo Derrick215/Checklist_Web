@@ -9,7 +9,8 @@
 """
 
 import os
-from datetime import datetime, timedelta
+import logging
+from datetime import datetime, timedelta, timezone
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
@@ -19,10 +20,21 @@ from jose import JWTError, jwt
 from database import get_db
 from models import User
 
+logger = logging.getLogger("checklist.auth")
+
 # ========== 配置 ==========
-SECRET_KEY = os.getenv("JWT_SECRET", "checklist-jwt-secret-key-change-in-production")
+SECRET_KEY = os.getenv("JWT_SECRET", "")
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_HOURS = 24  # 令牌有效期 24 小时
+ACCESS_TOKEN_EXPIRE_HOURS = int(os.getenv("JWT_EXPIRE_HOURS", "24"))
+
+# 启动时校验：没有密钥则无法签发/验证 token
+if not SECRET_KEY:
+    raise RuntimeError(
+        "JWT_SECRET 环境变量未设置！\n"
+        "  方式1: 复制 .env.example 为 .env 并修改密钥\n"
+        "  方式2: 设置系统环境变量 JWT_SECRET=<你的密钥>\n"
+        "  生成随机密钥: python -c \"import secrets; print(secrets.token_hex(32))\""
+    )
 
 # ========== 密码哈希 ==========
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -51,7 +63,7 @@ def create_access_token(username: str, role: str) -> str:
         role: 角色
         exp:  过期时间（24 小时后）
     """
-    expire = datetime.utcnow() + timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS)
+    expire = datetime.now(timezone.utc) + timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS)
     payload = {
         "sub": username,
         "role": role,

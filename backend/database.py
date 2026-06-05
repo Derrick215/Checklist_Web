@@ -9,17 +9,37 @@
 数据库文件位置：backend/checklist.db（SQLite 单文件）
 """
 
+import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, declarative_base
 
 # ========== 数据库连接配置 ==========
-# SQLite 数据库文件路径（相对于 backend 目录）
-DATABASE_URL = "sqlite:///checklist.db"
+# 优先使用环境变量，未设置则用本文件同目录下的 checklist.db
+# 使用 __file__ 绝对路径，确保不管从哪个目录启动都能找到同一个库文件
+_DB_DIR = os.path.dirname(os.path.abspath(__file__))
+_DEFAULT_DB = os.path.join(_DB_DIR, "checklist.db")
+DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{_DEFAULT_DB}")
 
 # 创建数据库引擎
 # connect_args={"check_same_thread": False} 是 SQLite 必须的：
 # 允许同一个连接在不同线程中使用（FastAPI 默认多线程处理请求）
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+engine = create_engine(
+    DATABASE_URL,
+    connect_args={"check_same_thread": False},
+    pool_size=5,
+    max_overflow=10,
+    pool_recycle=3600,
+    pool_pre_ping=True,
+)
+
+# 启用 WAL 模式：允许并发读写，大幅减少 "database is locked" 错误
+from sqlalchemy import event
+@event.listens_for(engine, "connect")
+def _set_sqlite_pragma(dbapi_connection, connection_record):
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
 
 # 会话工厂：每次调用 SessionLocal() 创建一个新的数据库会话
 # autocommit=False: 不自动提交，需要手动 db.commit()

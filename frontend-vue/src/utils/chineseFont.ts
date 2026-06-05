@@ -29,14 +29,15 @@ export async function ensureChineseFont(): Promise<string | null> {
         if (!resp.ok) continue;
         const buffer = await resp.arrayBuffer();
         fontBase64 = arrayBufferToBase64(buffer);
-        console.log("Chinese font loaded from:", url);
         return fontBase64;
       } catch {
         continue;
       }
     }
 
-    console.warn("Failed to load Chinese font from all sources. PDF may have garbled Chinese text.");
+    if (import.meta.env.DEV) {
+      console.warn("Failed to load Chinese font from all sources. PDF may have garbled Chinese text.");
+    }
     return null;
   })();
 

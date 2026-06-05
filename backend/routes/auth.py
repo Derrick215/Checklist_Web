@@ -9,30 +9,40 @@
     GET  /api/auth/me          — 获取当前登录用户信息
 """
 
-from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, status
+import logging
+from datetime import datetime, timezone
+from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy.orm import Session
+from slowapi import Limiter
+from slowapi.util import get_remote_address
 
 from database import get_db
 from models import User
 from schemas import LoginRequest, TokenResponse, UserCreate, UserInfo
 from auth import hash_password, verify_password, create_access_token, require_login, require_role
 
+logger = logging.getLogger("checklist.auth")
+limiter = Limiter(key_func=get_remote_address)
+
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
 @router.post("/login")
-def login(data: LoginRequest, db: Session = Depends(get_db)):
+@limiter.limit("10/minute")
+def login(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
     """
     用户登录
 
     验证用户名和密码，返回 JWT 令牌。
     令牌有效期 24 小时，前端需存储并在后续请求中携带。
+    限制: 每 IP 每分钟最多 10 次尝试。
     """
     user = db.query(User).filter(User.username == data.username).first()
     if not user or not verify_password(data.password, user.password_hash):
+        logger.warning("Login failed for user: %s (IP: %s)", data.username, get_remote_address(request))
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户名或密码错误")
 
+    logger.info("Login success: %s", user.username)
     return TokenResponse(
         access_token=create_access_token(user.username, user.role),
         username=user.username,
